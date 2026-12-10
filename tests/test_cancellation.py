@@ -86,9 +86,18 @@ def test_cancel_preparation_without_starting_guest(runtime: WasmRuntime, monkeyp
 
 
 @pytest.mark.parametrize('error_type', [None, RuntimeError, KeyboardInterrupt, SystemExit])
-def test_condition_during_execution(wasm_home: Path, error_type: Optional[Type[BaseException]]) -> None:
+def test_condition_during_execution(wasm_home: Path, error_type: Optional[Type[BaseException]], monkeypatch: pytest.MonkeyPatch) -> None:
     (wasm_home / 'python.wasm').write_text('(module (func (export "_start") (loop $spin br $spin)))')
     runtime = WasmRuntime(wasm_home)
+    engines = []
+    new_engine = runtime._new_engine
+
+    def record_engine():
+        engine = new_engine()
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(runtime, '_new_engine', record_engine)
     runtime._load()
     observed = Event()
     failure = error_type('condition failed') if error_type is not None else None
@@ -103,9 +112,13 @@ def test_condition_during_execution(wasm_home: Path, error_type: Optional[Type[B
 
     token = ConditionToken(condition, caching=False, suppress_exceptions=False)
     stopped = Event()
+
+    def force_interrupt() -> None:
+        if engines:
+            engines[-1].increment_epoch()
+
     # Bound failure even when the broken implementation loses its watchdog.
-    assert runtime._engine is not None
-    guard = threading.Timer(2, runtime._engine.increment_epoch)
+    guard = threading.Timer(2, force_interrupt)
     guard.start()
     try:
         if error_type is not None:
@@ -368,9 +381,9 @@ def test_preparation_failure_after_cancellation_can_be_retried(runtime: WasmRunt
 
 def test_prepared_module_is_reused_after_cancelled_wait(runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
     runtime._load()
-    module = runtime._module
+    artifact = runtime._artifact
     runtime._load()
-    assert runtime._module is module
+    assert runtime._artifact is artifact
     monkeypatch.setattr(runtime, '_load', lambda: pytest.fail('Recompiled an already loaded module'))
     assert runtime.run([], MemoryPath(), SimpleToken(cancelled=True), Event()).killed_by_token
     assert runtime.run([], MemoryPath(), SimpleToken(), Event()).success
@@ -436,7 +449,7 @@ def test_custom_abstract_token_works_across_public_api(tmp_path: Path, runtime: 
         isolate.kill()
 
 
-def test_cancelling_queued_command_does_not_interrupt_running_guest(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cancelling_concurrent_command_does_not_interrupt_running_guest(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "sched_yield" (func $ready (result i32)))
       (memory (export "memory") 1)
@@ -444,24 +457,34 @@ def test_cancelling_queued_command_does_not_interrupt_running_guest(wasm_home: P
     runtime = WasmRuntime(wasm_home)
     runtime._load()
     started = Event()
-    monkeypatch.setattr(MemoryWasi, 'w_sched_yield', lambda *_a: started.set())
-    active_token, queued_token = SimpleToken(), ExternalToken()
-    queued_seen = Event()
-    check = queued_token.check
+    seen = [0]
+    seen_lock = threading.Lock()
+
+    def signal_start(*_args):
+        with seen_lock:
+            seen[0] += 1
+            reached = seen[0] == 2
+        if reached:
+            started.set()
+
+    monkeypatch.setattr(MemoryWasi, 'w_sched_yield', signal_start)
+    active_token, other_token = TimeoutToken(10), ExternalToken()
+    other_seen = Event()
+    check = other_token.check
 
     def observed_check(**kwargs):
         check(**kwargs)
-        queued_seen.set()
+        other_seen.set()
 
-    monkeypatch.setattr(queued_token, 'check', observed_check)
+    monkeypatch.setattr(other_token, 'check', observed_check)
     with ThreadPoolExecutor(max_workers=2) as executor:
         active = executor.submit(runtime.run, [], MemoryPath(), active_token, Event())
+        other = executor.submit(runtime.run, [], MemoryPath(), other_token, Event())
         try:
-            assert started.wait(3)
-            queued = executor.submit(runtime.run, [], MemoryPath(), queued_token, Event())
-            assert queued_seen.wait(3)
-            queued_token.signal.set()
-            assert queued.result(timeout=1).killed_by_token
+            assert started.wait(5)
+            assert other_seen.wait(3)
+            other_token.signal.set()
+            assert other.result(timeout=3).killed_by_token
             assert not active.done()
         finally:
             active_token.cancel()
@@ -509,15 +532,23 @@ def test_cancel_module_start_section(wasm_home: Path, monkeypatch: pytest.Monkey
       (func $initialize (drop (call $ready)) (loop $spin br $spin)) (start $initialize)
       (func (export "_start")))''')
     runtime = WasmRuntime(wasm_home)
+    engines = []
+    new_engine = runtime._new_engine
+
+    def record_engine():
+        engine = new_engine()
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(runtime, '_new_engine', record_engine)
     runtime._load()
-    assert runtime._engine is not None
-    interrupt = runtime._engine.increment_epoch
     forced = Event()
     token = SimpleToken()
 
     def force_interrupt():
         forced.set()
-        interrupt()
+        if engines:
+            engines[-1].increment_epoch()
 
     guard = threading.Timer(3, force_interrupt)
 

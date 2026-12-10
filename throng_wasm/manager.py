@@ -14,11 +14,13 @@ from throng.abstracts.meta import Benchmarks, IsolateResourcesDescription
 from throng.abstracts.results import RunResultProtocol
 from throng.errors import (
     CannotInstallDependencyError,
+    InfrastructureError,
     InterruptedChainError,
     NotSuccessfulRunError,
 )
 
 from throng_wasm.cancellation import Cancellation, StoppedError
+from throng_wasm.errors import WasmIsolateDestroyedError
 from throng_wasm.installer import ENVIRONMENT_DIRECTORY, install_packages
 from throng_wasm.memory import MemoryPath
 from throng_wasm.runtime import WasmResult, WasmRuntime, command_arguments
@@ -34,6 +36,15 @@ def _raise_requested(exception: ExceptionPolicy, default: BaseException) -> None
         raise exception
     if exception is not False:
         raise exception(str(default))
+
+
+def _is_requested_exception(exception: ExceptionPolicy, error: BaseException) -> bool:
+    """Do not retry an exception that the caller explicitly asked to raise."""
+    if isinstance(exception, BaseException):
+        return error is exception
+    # A policy class is instantiated as-is, so only an exact type match proves
+    # that this is the requested exception; broader matches are real failures.
+    return isinstance(exception, type) and type(error) is exception
 
 
 def _skipped(command: str, exception: ExceptionPolicy) -> WasmResult:
@@ -103,11 +114,11 @@ class WasmIsolate(AbstractIsolate):
         return Benchmarks(single_core=None, multi_core=None)
 
     def get_resources_description(self) -> IsolateResourcesDescription:
-        return IsolateResourcesDescription(shared=True, shared_with=None)
+        return IsolateResourcesDescription(shared=True, shared_with=None, internet=False)
 
     def _check_alive(self) -> None:
         if self._stopped.is_set():
-            raise RuntimeError('The WASM isolate has been destroyed.')
+            raise WasmIsolateDestroyedError
 
     def run(self, command: str, token: AbstractToken = DefaultToken(), exception: ExceptionPolicy = False) -> WasmResult:  # noqa: B008
         return cast(WasmResult, super().run(command, token=token, exception=exception))
@@ -187,13 +198,13 @@ class WasmScope(ContextIsolateManager):
 
     manager: 'WasmManager'
 
-    def __call__(self, token: AbstractToken = DefaultToken()) -> 'WasmScope':  # noqa: B008
-        super().__call__(token)
+    def __call__(self, token: AbstractToken = DefaultToken(), state: Optional[bytes] = None) -> 'WasmScope':  # noqa: B008
+        super().__call__(token, state)
         return self
 
     def __enter__(self) -> WasmIsolate:
         token = Cancellation(DefaultToken() if self.token is None else self.token).as_token()
-        isolate = self.manager._open(token)
+        isolate = self.manager._open(token, state=self.state)
         self.isolate = isolate
         return isolate
 
@@ -212,8 +223,8 @@ class WasmManager(AbstractManager):
     def scope(self) -> WasmScope:
         return WasmScope(self)
 
-    def _open(self, token: AbstractToken) -> WasmIsolate:
-        return self.get(self.read(token=token), token=token)
+    def _open(self, token: AbstractToken, state: Optional[bytes] = None) -> WasmIsolate:
+        return self.get(self.read(token=token) if state is None else state, token=token)
 
     def read(self, *, token: AbstractToken = DefaultToken()) -> bytes:  # noqa: B008
         return self._read(Cancellation(token))
@@ -235,24 +246,46 @@ class WasmManager(AbstractManager):
             exclude = DEFAULT_EXCLUDE if self.exclude is None else self.exclude
             return WasmIsolate(state, self.runtime, exclude=exclude, _cancellation=cancellation)
 
-    def run(self, command: str, token: AbstractToken = DefaultToken(), exception: ExceptionPolicy = False) -> WasmResult:  # noqa: B008
-        shared_token = Cancellation(token).as_token()
-        try:
-            isolate = self._open(shared_token)
-        except CancellationError:
-            return _checked_result(command, WasmResult(False, killed_by_token=True), exception)
-        try:
-            return isolate.run(command, token=shared_token, exception=exception)
-        finally:
-            isolate.kill()
+    def run(self, command: str, token: AbstractToken = DefaultToken(), exception: ExceptionPolicy = False,  # noqa: B008
+            infrastructure_retries: int = 3, state: Optional[bytes] = None) -> WasmResult:
+        if infrastructure_retries < 0:
+            raise ValueError(f'infrastructure_retries must be non-negative, got {infrastructure_retries!r}.')
 
-    def chain(self, *commands: str, token: AbstractToken = DefaultToken(), exception: ExceptionPolicy = False) -> List[RunResultProtocol]:  # noqa: B008
         shared_token = Cancellation(token).as_token()
-        try:
-            isolate = self._open(shared_token)
-        except CancellationError:
-            return [_skipped(command, exception) for command in commands]
-        try:
-            return isolate.chain(*commands, token=shared_token, exception=exception)
-        finally:
-            isolate.kill()
+        remaining_retries = infrastructure_retries
+        while True:
+            try:
+                try:
+                    isolate = self._open(shared_token, state=state)
+                except CancellationError:
+                    return _checked_result(command, WasmResult(False, killed_by_token=True), exception)
+                try:
+                    return isolate.run(command, token=shared_token, exception=exception)
+                finally:
+                    isolate.kill()
+            except InfrastructureError as error:
+                if _is_requested_exception(exception, error) or remaining_retries < 1:
+                    raise
+                remaining_retries -= 1
+
+    def chain(self, *commands: str, token: AbstractToken = DefaultToken(), exception: ExceptionPolicy = False,  # noqa: B008
+              infrastructure_retries: int = 3, state: Optional[bytes] = None) -> List[RunResultProtocol]:
+        if infrastructure_retries < 0:
+            raise ValueError(f'infrastructure_retries must be non-negative, got {infrastructure_retries!r}.')
+
+        shared_token = Cancellation(token).as_token()
+        remaining_retries = infrastructure_retries
+        while True:
+            try:
+                try:
+                    isolate = self._open(shared_token, state=state)
+                except CancellationError:
+                    return [_skipped(command, exception) for command in commands]
+                try:
+                    return isolate.chain(*commands, token=shared_token, exception=exception)
+                finally:
+                    isolate.kill()
+            except InfrastructureError as error:
+                if _is_requested_exception(exception, error) or remaining_retries < 1:
+                    raise
+                remaining_retries -= 1

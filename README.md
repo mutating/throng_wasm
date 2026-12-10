@@ -27,7 +27,7 @@ add dependencies to that isolate. `ls` also runs inside WASM.
 
 ## Installation and runtime
 
-Requires throng 0.0.10 or newer. Host Python: 3.8 or newer, on a platform supported by the Wasmtime Python wheel.
+Requires throng 0.0.13 or newer. Host Python: 3.8 or newer, on a platform supported by the Wasmtime Python wheel.
 Install this repository with `python -m pip install -e .` or `uv pip install -e .`.
 The `throng` entry point discovers `wasm` automatically. The Wasmtime
 Python library is installed as a dependency; the Wasmtime CLI is not required.
@@ -278,18 +278,21 @@ Project file changes persist between commands **in the same isolate**, including
 mypy's incremental cache. The original project is unchanged. `isolate.read()`
 returns a ZIP snapshot of the current project files; `manager.get(state)`
 restores that snapshot and then applies any configured packages and preparation.
-`manager.scope`, `manager.run()`, `chain()` and
-cancellation tokens follow throng's API. `kill()` is idempotent; running or
-reading after destruction raises `RuntimeError`. The internal `isolate.path`
-is now a virtual path, not a host `pathlib.Path` or an `os.PathLike` object.
+`manager.scope`, `manager.run()`, `manager.chain()`, `manager.pool()`, the
+`state=` argument and cancellation tokens follow throng 0.0.13's API. `kill()` is idempotent; running or
+reading after destruction raises `WasmIsolateDestroyedError`, which is both a
+`RuntimeError` (backward compatible) and an `InfrastructureError` (so throng can
+recreate the isolate). The internal `isolate.path` is now a virtual path, not a
+host `pathlib.Path` or an `os.PathLike` object.
 
 `isolate.meta.id` (also returned by `get_id()`) is unique to each isolate and
 stable throughout its lifetime. Restoring a snapshot creates a new ID.
-`isolate.meta.resources` reports `shared=True` and `shared_with=None`: isolates
-share the host's computing resources, and the other users of those resources
-are unknown. No resource benchmarks are run; both
-`resources.benchmarks.single_core` and `resources.benchmarks.multi_core` are
-`None`. Reading metadata does not initialize the runtime or execute guest code.
+`isolate.meta.resources` reports `shared=True`, `shared_with=None` and
+`internet=False`: isolates share the host's computing resources, the other users
+of those resources are unknown, and WASI has no network access. No resource
+benchmarks are run; both `resources.benchmarks.single_core` and
+`resources.benchmarks.multi_core` are `None`. Reading metadata does not
+initialize the runtime or execute guest code.
 
 Initial snapshots include regular files and empty directories. Symlinks and
 special files are skipped. By default, directory/file names `.git`, `.venv`,
@@ -367,6 +370,15 @@ classes receive the failure message. The policy applies only to unsuccessful
 command results and skipped chain commands. Existing execution/configuration
 exceptions propagate unchanged, and setup errors retain the types described above.
 
+`manager.run()`, `manager.chain()` and `manager.scope()` accept `state=` to reuse
+a prepared snapshot without reading the project again. They also accept
+`infrastructure_retries` (default `3`) for `run()`/`chain()`: after an
+`InfrastructureError` throng recreates the isolate and retries the operation.
+`manager.pool(size=N, reuse=...)` returns throng's `IsolatePool`; submit jobs with
+`pool.run(command_or_list)` and wait for futures, or iterate
+`pool.run_many(jobs)`. Pools are context managers and are shut down with
+`pool.kill()`.
+
 ### Running pytest
 
 Pytest 9.1.1 runs inside the guest with these explicit WASI-compatible options:
@@ -410,10 +422,15 @@ creation, so guest pip, mypy daemon mode, `--install-types`, and tools that spaw
 executables are unsuitable here. Use the host-controlled `isolate.install(...)` before running a tool; mypy's
 `--no-site-packages` makes dependency discovery explicit.
 
-Calls sharing one runtime are serialized, including across its isolates, so
-cancelling one command does not cancel another store. Separate `WasmRuntime`
-objects allow concurrent execution. Tokens cover `run()` and `chain()` from
-snapshot preparation through execution, including mutex waits. The plugin also
+A runtime compiles the guest module once, serializes it, and gives every command
+a fresh Wasmtime `Engine`, `Module`, store and WASI state. Calls sharing one
+runtime can therefore execute concurrently, including across its isolates.
+Each command owns its epoch, so cancelling one command does not interrupt
+another. `manager.pool(size=..., reuse=...)` uses throng's thread pool: with
+`reuse=False` every task runs in a fresh isolate, while `reuse=True` keeps one
+isolate per worker. Pool workers execute in parallel even though they share the
+manager's runtime. Tokens cover `run()` and `chain()` from snapshot preparation
+through execution, including mutex waits. The plugin also
 accepts an optional keyword-only `token` in `manager.read()`, `isolate.read()`,
 `isolate.install()`, and the `WasmIsolate` constructor. `manager.get(state, token)`
 accepts the token positionally or by keyword, as does `manager.scope(token)`:

@@ -1,4 +1,4 @@
-"""Resource metadata and identity follow the throng 0.0.10 isolate contract."""
+"""Resource metadata and identity follow the throng 0.0.13 isolate contract."""
 
 from pathlib import Path
 
@@ -17,11 +17,13 @@ def test_metadata_without_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert isinstance(identifier, str)
         assert identifier
         meta = isolate.meta
-        assert meta == IsolateMeta(identifier, Resources(Benchmarks(None, None), shared=True, shared_with=None))
+        assert meta == IsolateMeta(identifier, Resources(Benchmarks(None, None), shared=True, shared_with=None, internet=False))
         assert isolate.get_benchmarks() == meta.resources.benchmarks
         description = isolate.get_resources_description()
         assert description.shared is True
         assert description.shared_with is None
+        assert description.internet is False
+        assert meta.resources.internet is False
         assert isolate.meta == meta
         assert isolate.runtime is None
     finally:

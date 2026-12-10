@@ -8,8 +8,15 @@ from zipfile import BadZipFile
 
 import pytest
 from cantok import SimpleToken
+from throng.errors import ArgumentsRedefinitionError, InfrastructureError
 
-from throng_wasm import WasmIsolate, WasmManager, WasmRuntime
+from throng_wasm import (
+    WasmIsolate,
+    WasmIsolateDestroyedError,
+    WasmManager,
+    WasmResult,
+    WasmRuntime,
+)
 from throng_wasm.state import restore, snapshot
 
 
@@ -35,6 +42,93 @@ def test_snapshots_and_lifecycle(tmp_path: Path, runtime: WasmRuntime) -> None:
     with pytest.raises(RuntimeError, match='destroyed'):
         isolate.read()
     second.kill()
+
+
+def test_destroyed_isolate_is_an_infrastructure_error(tmp_path: Path, runtime: WasmRuntime) -> None:
+    isolate = WasmManager(tmp_path, runtime=runtime).get(snapshot(tmp_path))
+    isolate.kill()
+    with pytest.raises(WasmIsolateDestroyedError, match='destroyed') as caught:
+        isolate.run('python')
+    assert isinstance(caught.value, InfrastructureError)
+    assert isinstance(caught.value, RuntimeError)
+
+
+def test_destroyed_error_can_be_an_exception_policy(tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = WasmManager(tmp_path, runtime=runtime)
+    calls = []
+
+    def fail(*_args, **_kwargs):
+        calls.append(True)
+        return WasmResult(False, 7)
+
+    monkeypatch.setattr(WasmIsolate, '_execute', fail)
+    for policy in (WasmIsolateDestroyedError, WasmIsolateDestroyedError('custom')):
+        calls.clear()
+        with pytest.raises(WasmIsolateDestroyedError) as caught:
+            manager.run('python', exception=policy, infrastructure_retries=3)
+        assert len(calls) == 1
+        if isinstance(policy, BaseException):
+            assert caught.value is policy
+        else:
+            assert 'terminated prematurely' in str(caught.value)
+
+
+@pytest.mark.parametrize('access', ['scope', 'run', 'chain'])
+def test_prepared_state_skips_snapshot(tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, access: str) -> None:
+    manager = WasmManager(tmp_path, runtime=runtime)
+    state = manager.read()
+    monkeypatch.setattr(manager, 'read', lambda **_kwargs: pytest.fail('Snapshot read for a prepared state'))
+    if access == 'scope':
+        scope = manager.scope(state=state)
+        with scope as isolate:
+            assert isolate.run('python').success
+        with pytest.raises(ArgumentsRedefinitionError):
+            scope(state=state)
+    elif access == 'run':
+        assert manager.run('python', state=state).success
+    else:
+        assert all(result.success for result in manager.chain('python', 'python', state=state))
+
+
+@pytest.mark.parametrize('method', ['run', 'chain'])
+def test_infrastructure_retries_recreate_the_isolate(
+    tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, method: str,
+) -> None:
+    manager = WasmManager(tmp_path, runtime=runtime)
+    identities = []
+    original = getattr(WasmIsolate, method)
+
+    def flaky(_self, *args, **kwargs):
+        identities.append(_self.get_id())
+        if len(identities) == 1:
+            raise WasmIsolateDestroyedError
+        return original(_self, *args, **kwargs)
+
+    monkeypatch.setattr(WasmIsolate, method, flaky)
+    if method == 'run':
+        assert manager.run('python', infrastructure_retries=1).success
+    else:
+        assert all(result.success for result in manager.chain('python', 'python', infrastructure_retries=1))
+    assert len(set(identities)) == 2
+
+
+@pytest.mark.parametrize('method', ['run', 'chain'])
+def test_infrastructure_retry_exhaustion_and_validation(
+    tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, method: str,
+) -> None:
+    manager = WasmManager(tmp_path, runtime=runtime)
+
+    def broken(_self, *_args, **_kwargs):
+        raise WasmIsolateDestroyedError
+
+    monkeypatch.setattr(WasmIsolate, method, broken)
+    call = (lambda **kwargs: manager.run('python', **kwargs)) if method == 'run' else (
+        lambda **kwargs: manager.chain('python', **kwargs)
+    )
+    with pytest.raises(InfrastructureError):
+        call(infrastructure_retries=0)
+    with pytest.raises(ValueError, match='non-negative'):
+        call(infrastructure_retries=-1)
 
 
 def test_manager_scope_and_chain(tmp_path: Path, runtime: WasmRuntime) -> None:

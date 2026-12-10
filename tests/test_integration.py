@@ -6,6 +6,7 @@ import os
 import shlex
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from contextlib import ExitStack
@@ -668,6 +669,29 @@ print('filesystem ok')
         assert isinstance(cancelled, WasmResult)
         assert cancelled.killed_by_token
         assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize('reuse', [True, False])
+def test_pool_runs_real_guests_concurrently(
+    tmp_path: Path, cpython: WasmRuntime, monkeypatch: pytest.MonkeyPatch, reuse: bool,
+) -> None:
+    barrier = threading.Barrier(2)
+    local = threading.local()
+
+    def synchronize(*_args):
+        if not getattr(local, 'synchronized', False):
+            local.synchronized = True
+            barrier.wait(timeout=10)
+
+    monkeypatch.setattr('throng_wasm.wasi.MemoryWasi.w_sched_yield', synchronize)
+    manager = WasmManager(tmp_path, runtime=cpython)
+    pool = manager.pool(size=2, reuse=reuse)
+    try:
+        futures = [pool.run('python -c "import os; os.sched_yield(); print(1)"') for _ in range(4)]
+        results = [future.wait()[0] for future in futures]
+        assert [result.stdout for result in results] == ['1\n'] * 4
+    finally:
+        pool.kill()
 
 
 @pytest.mark.parametrize('owner', ['manager', 'isolate'])

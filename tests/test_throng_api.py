@@ -1,4 +1,4 @@
-"""Throng 0.0.10 contracts and WASM's stronger cancellation guarantees."""
+"""Throng 0.0.13 contracts and WASM's stronger cancellation guarantees."""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

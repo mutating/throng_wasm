@@ -145,11 +145,20 @@ def test_cancel_loop_and_reuse(wasm_home: Path, monkeypatch: pytest.MonkeyPatch)
       (memory (export "memory") 1)
       (func (export "_start") (drop (call $ready)) (loop $spin br $spin)))''')
     runtime = WasmRuntime(wasm_home)
+    engines = []
+    new_engine = runtime._new_engine
+
+    def record_engine():
+        engine = new_engine()
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(runtime, '_new_engine', record_engine)
     runtime._load()
-    assert runtime._engine is not None
+    assert runtime._artifact is not None
     started = Event()
     monkeypatch.setattr('throng_wasm.wasi.MemoryWasi.w_sched_yield', lambda *_a: started.set())
-    # A second invocation must get a fresh epoch deadline after the first trap.
+    # A second invocation must get a fresh engine and epoch after the first trap.
     with ThreadPoolExecutor(max_workers=1) as executor:
         for _ in range(2):
             started.clear()
@@ -164,8 +173,8 @@ def test_cancel_loop_and_reuse(wasm_home: Path, monkeypatch: pytest.MonkeyPatch)
                 assert not result.success
             finally:
                 token.cancel()
-                if not pending.done():
-                    runtime._engine.increment_epoch()
+                if not pending.done() and engines:
+                    engines[-1].increment_epoch()
 
 
 def test_stop_running(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -190,7 +199,7 @@ def test_stop_running(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not result.killed_by_token
 
 
-def test_cancelling_one_command_does_not_cancel_queued_command(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cancelling_one_command_does_not_cancel_concurrent_command(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "args_sizes_get" (func $args (param i32 i32) (result i32)))
       (memory (export "memory") 1)
@@ -199,6 +208,7 @@ def test_cancelling_one_command_does_not_cancel_queued_command(wasm_home: Path, 
         (if (i32.gt_u (i32.load (i32.const 0)) (i32.const 1))
             (then (loop $spin br $spin)))))''')
     runtime = WasmRuntime(wasm_home)
+    runtime._load()
     started = Event()
     execute = runtime._execute
 
@@ -208,14 +218,16 @@ def test_cancelling_one_command_does_not_cancel_queued_command(wasm_home: Path, 
 
     monkeypatch.setattr(runtime, '_execute', signal_start)
     token = SimpleToken()
-    with ThreadPoolExecutor() as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(runtime.run, ['spin'], MemoryPath(), token, Event())
         assert started.wait(5)
         second = executor.submit(runtime.run, [], MemoryPath(), SimpleToken(), Event())
-        assert not second.done()
+        # Commands sharing one runtime have independent engines, so the second
+        # command runs while the first one is still spinning.
+        assert second.result(timeout=5).success
+        assert not first.done()
         token.cancel()
         assert first.result(timeout=5).killed_by_token
-        assert second.result(timeout=5).success
 
 
 

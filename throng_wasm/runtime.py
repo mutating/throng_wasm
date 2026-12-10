@@ -8,7 +8,6 @@ from pathlib import Path
 from pkgutil import get_data
 from threading import Event, Lock, Thread
 from typing import Iterator, List, Optional, Sequence, Type, Union, cast
-from weakref import finalize
 
 import wasmtime
 from cantok import AbstractToken, CancellationError
@@ -32,6 +31,12 @@ class WasmResult:
     stdout: Optional[str] = None
     stderr: Optional[str] = None
     killed_by_token: bool = False
+
+
+def _engine_config() -> wasmtime.Config:
+    config = wasmtime.Config()
+    config.epoch_interruption = True
+    return config
 
 
 @contextmanager
@@ -78,7 +83,7 @@ def command_arguments(command: str) -> List[str]:
 
 
 class WasmRuntime:
-    """A reusable module with private memory-only WASI state on every command."""
+    """A reusable compiled module with a private engine and memory-only WASI state per command."""
 
     def __init__(
         self, home: Optional[Union[str, Path]] = None, *,
@@ -94,20 +99,23 @@ class WasmRuntime:
         self.memory_limit = memory_limit
         self.lock = Lock()
         self._loading: Optional[Background[None]] = None
-        self._resources = ExitStack()
-        finalize(self, self._resources.close)
         self._image: Optional[MemoryPath] = None
         self._libraries: List[MemoryPath] = []
-        self._engine: Optional[wasmtime.Engine] = None
-        self._module: Optional[wasmtime.Module] = None
+        # Serialized once and deserialized into a fresh engine per command. Each
+        # engine owns its epoch, so cancelling one command cannot interrupt
+        # another command that shares this runtime.
+        self._artifact: Optional[bytes] = None
 
     @classmethod
     def from_environment(cls) -> 'WasmRuntime':
         paths = [part for part in os.environ.get('THRONG_WASM_PACKAGES', '').split(os.pathsep) if part]
         return cls(os.environ.get('THRONG_WASM_HOME') or None, packages=paths)
 
+    def _new_engine(self) -> wasmtime.Engine:
+        return wasmtime.Engine(_engine_config())
+
     def _load(self) -> None:
-        if self._module is not None:
+        if self._artifact is not None:
             return
         if self.home is None:
             image = ensure_bundle()
@@ -116,18 +124,37 @@ class WasmRuntime:
                 raise FileNotFoundError(f'WASI library directory does not exist: {self.home / "lib"}')
             image = restore(snapshot(self.home))
         libraries = [restore(snapshot(path)) for path in self.packages]
-        config = wasmtime.Config()
-        config.epoch_interruption = True
-        engine = wasmtime.Engine(config)
+        engine = self._new_engine()
         try:
             module = wasmtime.Module(engine, (image / 'python.wasm').read_bytes())
-        except BaseException:
+            try:
+                artifact = bytes(module.serialize())
+            finally:
+                module.close()
+        finally:
             engine.close()
-            raise
-        self._resources.callback(engine.close)
-        self._resources.callback(module.close)
-        self._engine, self._module = engine, module
-        self._image, self._libraries = image, libraries
+        self._image, self._libraries, self._artifact = image, libraries, artifact
+
+    def _ensure_loaded(self, cancellation: Cancellation) -> None:
+        if self._artifact is not None:
+            return
+        with cancellation.hold(self.lock):
+            if self._artifact is not None:
+                return
+            # A cancelled caller leaves at most one shared compilation running.
+            # Its output is immutable and cannot execute or modify an isolate.
+            if self._loading is None:
+                self._loading = Background(self._load)
+            loading = self._loading
+            try:
+                cancellation.wait(loading)
+            except BaseException:
+                if loading.done.is_set():
+                    self._loading = None
+                raise
+            self._loading = None
+            if self._artifact is None:
+                raise RuntimeError('The runtime module was not prepared.')
 
     def run(self, args: List[str], path: MemoryPath, token: AbstractToken, stopped: Event, *,  # noqa: PLR0913
             packages: Sequence[MemoryPath] = (), scripts: Optional[MemoryPath] = None) -> WasmResult:
@@ -136,23 +163,9 @@ class WasmRuntime:
     def _run(self, args: List[str], path: MemoryPath, cancellation: Cancellation, *,
              packages: Sequence[MemoryPath] = (), scripts: Optional[MemoryPath] = None) -> WasmResult:
         try:
-            with cancellation.hold(self.lock):
-                # A cancelled caller leaves at most one shared compilation running.
-                # Its output is immutable and cannot execute or modify an isolate.
-                if self._loading is None and self._module is None:
-                    self._loading = Background(self._load)
-                if self._loading is not None:
-                    try:
-                        cancellation.wait(self._loading)
-                    except BaseException:
-                        if self._loading.done.is_set():
-                            self._loading = None
-                        raise
-                    self._loading = None
-                cancellation.check()
-                assert self._engine is not None
-                assert self._module is not None
-                return self._execute(args, path, cancellation, self._engine, self._module, packages, scripts)
+            self._ensure_loaded(cancellation)
+            cancellation.check()
+            return self._execute(args, path, cancellation, packages=packages, scripts=scripts)
         except (CancellationError, StoppedError) as exception:
             return WasmResult(False, killed_by_token=isinstance(exception, CancellationError))
 
@@ -175,41 +188,51 @@ class WasmRuntime:
         mounts.extend([('/tmp', MemoryPath(), False), ('/dev', devices, False)])
         return MemoryWasi(['/python/python.wasm', *args], env, mounts, Event(), self.memory_limit, check=cancellation.check)
 
-    def _execute(  # noqa: PLR0913
-        self, args: List[str], path: MemoryPath, cancellation: Cancellation,
-        engine: wasmtime.Engine, module: wasmtime.Module, packages: Sequence[MemoryPath], scripts: Optional[MemoryPath],
+    def _execute(
+        self, args: List[str], path: MemoryPath, cancellation: Cancellation, *,
+        packages: Sequence[MemoryPath] = (), scripts: Optional[MemoryPath] = None,
     ) -> WasmResult:
-        with ExitStack() as resources:
-            store, linker = wasmtime.Store(engine), wasmtime.Linker(engine)
-            resources.callback(store.close)
-            resources.callback(linker.close)
-            wasi = self._prepare_wasi(args, path, cancellation, packages, scripts)
-            store.set_wasi(wasmtime.WasiConfig())
-            linker.define_wasi()
-            linker.allow_shadowing = True
-            wasi.link(linker, module)
-            store.set_limits(memory_size=self.memory_limit)
-            store.set_epoch_deadline(1)
-            cancellation.check()
-            code, error = 0, ''
-            with _watch_cancellation(cancellation, engine, wasi.stopped):
+        artifact = self._artifact
+        assert artifact is not None
+        engine = self._new_engine()
+        module: Optional[wasmtime.Module] = None
+        try:
+            module = wasmtime.Module.deserialize(engine, artifact)
+            with ExitStack() as resources:
+                store, linker = wasmtime.Store(engine), wasmtime.Linker(engine)
+                resources.callback(store.close)
+                resources.callback(linker.close)
+                wasi = self._prepare_wasi(args, path, cancellation, packages, scripts)
+                store.set_wasi(wasmtime.WasiConfig())
+                linker.define_wasi()
+                linker.allow_shadowing = True
+                wasi.link(linker, module)
+                store.set_limits(memory_size=self.memory_limit)
+                store.set_epoch_deadline(1)
+                cancellation.check()
+                code, error = 0, ''
+                with _watch_cancellation(cancellation, engine, wasi.stopped):
+                    try:
+                        cancellation.check()
+                        start = cast(object, linker.instantiate(store, module).exports(store)['_start'])
+                        if not isinstance(start, cast(Type[object], wasmtime.Func)):
+                            raise TypeError('The WASI module must export a _start function.')
+                        cast(object, cast(wasmtime.Func, start)(store))
+                    except wasmtime.ExitTrap as exception:
+                        code = exception.code
+                    except wasmtime.Trap as exception:
+                        code, error = 1, str(exception)
                 try:
                     cancellation.check()
-                    start = cast(object, linker.instantiate(store, module).exports(store)['_start'])
-                    if not isinstance(start, cast(Type[object], wasmtime.Func)):
-                        raise TypeError('The WASI module must export a _start function.')
-                    cast(object, cast(wasmtime.Func, start)(store))
-                except wasmtime.ExitTrap as exception:
-                    code = exception.code
-                except wasmtime.Trap as exception:
-                    code, error = 1, str(exception)
-            try:
-                cancellation.check()
-            except (CancellationError, StoppedError):
-                code = 130
-            return WasmResult(
-                success=code == 0, returncode=code,
-                stdout=wasi.stdout.data.decode('utf-8', errors='replace'),
-                stderr=wasi.stderr.data.decode('utf-8', errors='replace') + error,
-                killed_by_token=isinstance(cancellation.error, CancellationError),
-            )
+                except (CancellationError, StoppedError):
+                    code = 130
+                return WasmResult(
+                    success=code == 0, returncode=code,
+                    stdout=wasi.stdout.data.decode('utf-8', errors='replace'),
+                    stderr=wasi.stderr.data.decode('utf-8', errors='replace') + error,
+                    killed_by_token=isinstance(cancellation.error, CancellationError),
+                )
+        finally:
+            if module is not None:
+                module.close()
+            engine.close()
