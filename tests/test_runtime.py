@@ -139,6 +139,14 @@ def test_cancel_before_start(runtime: WasmRuntime) -> None:
     assert result.returncode is None
 
 
+def test_load_without_artifact_is_reported(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime = WasmRuntime(wasm_home)
+    monkeypatch.setattr(runtime, '_load', lambda: None)
+    with pytest.raises(RuntimeError, match='was not prepared'):
+        runtime.run([], MemoryPath(), SimpleToken(), Event())
+    assert runtime._loading is None
+
+
 def test_cancel_loop_and_reuse(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "sched_yield" (func $ready (result i32)))
