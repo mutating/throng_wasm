@@ -450,6 +450,7 @@ def test_custom_abstract_token_works_across_public_api(tmp_path: Path, runtime: 
 
 
 def test_cancelling_concurrent_command_does_not_interrupt_running_guest(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling a queued command does not stop another guest already running on the same runtime."""
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "sched_yield" (func $ready (result i32)))
       (memory (export "memory") 1)

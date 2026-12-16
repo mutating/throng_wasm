@@ -45,6 +45,7 @@ def test_snapshots_and_lifecycle(tmp_path: Path, runtime: WasmRuntime) -> None:
 
 
 def test_destroyed_isolate_is_an_infrastructure_error(tmp_path: Path, runtime: WasmRuntime) -> None:
+    """A destroyed isolate reports both its runtime and infrastructure contracts."""
     isolate = WasmManager(tmp_path, runtime=runtime).get(snapshot(tmp_path))
     isolate.kill()
     with pytest.raises(WasmIsolateDestroyedError, match='destroyed') as caught:
@@ -54,6 +55,7 @@ def test_destroyed_isolate_is_an_infrastructure_error(tmp_path: Path, runtime: W
 
 
 def test_destroyed_error_can_be_an_exception_policy(tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The destroyed-isolate error works as a class or instance policy without infrastructure retries."""
     manager = WasmManager(tmp_path, runtime=runtime)
     calls = []
 
@@ -75,6 +77,7 @@ def test_destroyed_error_can_be_an_exception_policy(tmp_path: Path, runtime: Was
 
 @pytest.mark.parametrize('access', ['scope', 'run', 'chain'])
 def test_prepared_state_skips_snapshot(tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, access: str) -> None:
+    """Prepared state is reused by scope, run and chain without reading the project again."""
     manager = WasmManager(tmp_path, runtime=runtime)
     state = manager.read()
     monkeypatch.setattr(manager, 'read', lambda **_kwargs: pytest.fail('Snapshot read for a prepared state'))
@@ -94,6 +97,7 @@ def test_prepared_state_skips_snapshot(tmp_path: Path, runtime: WasmRuntime, mon
 def test_infrastructure_retries_recreate_the_isolate(
     tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, method: str,
 ) -> None:
+    """An infrastructure failure retries run and chain in a different isolate."""
     manager = WasmManager(tmp_path, runtime=runtime)
     identities = []
     original = getattr(WasmIsolate, method)
@@ -116,6 +120,7 @@ def test_infrastructure_retries_recreate_the_isolate(
 def test_infrastructure_retry_exhaustion_and_validation(
     tmp_path: Path, runtime: WasmRuntime, monkeypatch: pytest.MonkeyPatch, method: str,
 ) -> None:
+    """Retry exhaustion propagates the infrastructure error and negative budgets are rejected."""
     manager = WasmManager(tmp_path, runtime=runtime)
 
     def broken(_self, *_args, **_kwargs):

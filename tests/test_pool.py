@@ -10,6 +10,7 @@ from throng_wasm import WasmIsolate, WasmIsolateDestroyedError, WasmManager, Was
 
 @pytest.mark.parametrize('reuse', [True, False])
 def test_pool_runs_commands_in_both_modes(tmp_path: Path, wasm_home: Path, reuse: bool) -> None:
+    """Every submitted command completes in both isolate reuse modes."""
     (wasm_home / 'python.wasm').write_text('(module (func (export "_start")))')
     manager = WasmManager(tmp_path, runtime=WasmRuntime(wasm_home))
     pool = manager.pool(size=2, reuse=reuse)
@@ -24,6 +25,7 @@ def test_pool_runs_commands_in_both_modes(tmp_path: Path, wasm_home: Path, reuse
 def test_pool_executes_commands_in_parallel(
     tmp_path: Path, wasm_home: Path, monkeypatch: pytest.MonkeyPatch, reuse: bool,
 ) -> None:
+    """Two workers reach the guest barrier together, proving commands are not serialized."""
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "sched_yield" (func $ready (result i32)))
       (memory (export "memory") 1)
@@ -51,6 +53,7 @@ def test_pool_executes_commands_in_parallel(
 def test_pool_uses_prepared_state_and_bulk_runner(
     tmp_path: Path, wasm_home: Path, monkeypatch: pytest.MonkeyPatch, reuse: bool,
 ) -> None:
+    """A pool accepts prepared state and preserves command batches in `run_many`."""
     (wasm_home / 'python.wasm').write_text('(module (func (export "_start")))')
     manager = WasmManager(tmp_path, runtime=WasmRuntime(wasm_home))
     state = manager.read()
@@ -64,6 +67,7 @@ def test_pool_uses_prepared_state_and_bulk_runner(
 def test_pool_raises_after_infrastructure_retry_exhaustion(
     tmp_path: Path, wasm_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A persistent infrastructure failure reaches the caller after pool retries are exhausted."""
     (wasm_home / 'python.wasm').write_text('(module (func (export "_start")))')
     manager = WasmManager(tmp_path, runtime=WasmRuntime(wasm_home))
 
@@ -83,6 +87,7 @@ def test_pool_raises_after_infrastructure_retry_exhaustion(
 def test_pool_recreates_isolate_after_infrastructure_error(
     tmp_path: Path, wasm_home: Path, monkeypatch: pytest.MonkeyPatch, reuse: bool,
 ) -> None:
+    """One infrastructure failure makes the pool recreate the isolate and retry successfully."""
     (wasm_home / 'python.wasm').write_text('(module (func (export "_start")))')
     manager = WasmManager(tmp_path, runtime=WasmRuntime(wasm_home))
     identities = []
@@ -108,6 +113,7 @@ def test_pool_recreates_isolate_after_infrastructure_error(
     (1, 0, 'infrastructure_retries'),
 ])
 def test_pool_rejects_invalid_sizes_and_retries(tmp_path: Path, size: int, retries: int, message: str) -> None:
+    """Pool construction rejects invalid worker counts and retry budgets."""
     manager = WasmManager(tmp_path, runtime=WasmRuntime())
     with pytest.raises(ValueError, match=message):
         manager.pool(size=size, reuse=True, infrastructure_retries=retries)

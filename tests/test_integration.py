@@ -675,6 +675,7 @@ print('filesystem ok')
 def test_pool_runs_real_guests_concurrently(
     tmp_path: Path, cpython: WasmRuntime, monkeypatch: pytest.MonkeyPatch, reuse: bool,
 ) -> None:
+    """Real CPython guests reach a host barrier together in both pool modes."""
     barrier = threading.Barrier(2)
     local = threading.local()
 

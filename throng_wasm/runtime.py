@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from pkgutil import get_data
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from typing import Iterator, List, Optional, Sequence, Type, Union, cast
 
 import wasmtime
@@ -37,6 +37,20 @@ def _engine_config() -> wasmtime.Config:
     config = wasmtime.Config()
     config.epoch_interruption = True
     return config
+
+
+# wasmtime-py 38 stores host-function handles in a process-global slab that is
+# not safe for concurrent Linker.define_func/close calls. Only these two
+# operations are serialized; guest execution remains parallel.
+_LINK_LOCK = RLock()
+
+
+class _Linker(wasmtime.Linker):
+    """A linker whose every close, including GC finalization, owns the slab lock."""
+
+    def close(self) -> None:
+        with _LINK_LOCK:
+            super().close()
 
 
 @contextmanager
@@ -199,14 +213,15 @@ class WasmRuntime:
         try:
             module = wasmtime.Module.deserialize(engine, artifact)
             with ExitStack() as resources:
-                store, linker = wasmtime.Store(engine), wasmtime.Linker(engine)
+                store, linker = wasmtime.Store(engine), _Linker(engine)
                 resources.callback(store.close)
                 resources.callback(linker.close)
                 wasi = self._prepare_wasi(args, path, cancellation, packages, scripts)
                 store.set_wasi(wasmtime.WasiConfig())
                 linker.define_wasi()
                 linker.allow_shadowing = True
-                wasi.link(linker, module)
+                with _LINK_LOCK:
+                    wasi.link(linker, module)
                 store.set_limits(memory_size=self.memory_limit)
                 store.set_epoch_deadline(1)
                 cancellation.check()

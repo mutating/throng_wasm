@@ -1,16 +1,19 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, RLock, Thread
+from typing import List, Optional, Tuple, Type
 
 import pytest
 import wasmtime
 from cantok import SimpleToken
+from locklib import LockTraceWrapper
 
 from throng_wasm import WasmRuntime, runtime as runtime_module
 from throng_wasm.memory import MemoryPath
 from throng_wasm.runtime import command_arguments
 from throng_wasm.state import restore, snapshot
+from throng_wasm.wasi import MemoryWasi
 
 
 @pytest.mark.parametrize(('command', 'expected'), [
@@ -139,7 +142,117 @@ def test_cancel_before_start(runtime: WasmRuntime) -> None:
     assert result.returncode is None
 
 
+WASI_IMPORT_MODULE = '''(module
+  (import "wasi_snapshot_preview1" "sched_yield" (func $ready (result i32)))
+  (func (export "_start") (drop (call $ready))))'''
+
+
+def _trace_linking(
+    wasm_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    module: str = WASI_IMPORT_MODULE,
+    error: Optional[Type[BaseException]] = None,
+) -> Tuple[LockTraceWrapper, List[str], RLock]:
+    """Trace one command's lock and linker operations, optionally expecting an error."""
+    (wasm_home / 'python.wasm').write_text(module)
+    lock = runtime_module._LINK_LOCK
+    trace = LockTraceWrapper(lock)
+    monkeypatch.setattr(runtime_module, '_LINK_LOCK', trace)
+    calls: List[str] = []
+
+    def trace_method(target: object, name: str, identifier: str) -> None:
+        original = getattr(target, name)
+
+        def traced(*args, **kwargs):
+            calls.append(identifier)
+            trace.notify(identifier)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, name, traced)
+
+    trace_method(wasmtime.Linker, 'define_func', 'define-func')
+    trace_method(wasmtime.Linker, 'define_wasi', 'define-wasi')
+    # close() may run again on GC as a no-op; only _delete frees host functions.
+    trace_method(wasmtime.Linker, '_delete', 'close-linker')
+    trace_method(wasmtime.Linker, 'instantiate', 'instantiate')
+    trace_method(WasmRuntime, '_prepare_wasi', 'prepare')
+    trace_method(MemoryWasi, 'invoke', 'invoke')
+    runtime = WasmRuntime(wasm_home)
+    if error is None:
+        assert runtime.run([], MemoryPath(), SimpleToken(), Event()).success
+    else:
+        with pytest.raises(error):
+            runtime.run([], MemoryPath(), SimpleToken(), Event())
+    return trace, calls, lock
+
+
+def _lock_is_available(lock: RLock) -> bool:
+    """Return whether another thread can acquire the lock without waiting."""
+    outcomes: List[object] = []
+
+    def probe() -> None:
+        try:
+            outcomes.append(lock.acquire(timeout=1))
+            if outcomes[-1] is True:
+                lock.release()
+        except BaseException as exception:  # noqa: BLE001 -- checked by the caller
+            outcomes.append(exception)
+
+    thread = Thread(target=probe)
+    thread.start()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert len(outcomes) == 1
+    assert not isinstance(outcomes[0], BaseException)
+    return outcomes[0] is True
+
+
+def test_link_lock_is_reentrant() -> None:
+    """The owning thread can reacquire the link lock, as GC finalization may require."""
+    lock = runtime_module._LINK_LOCK
+    assert lock.acquire(timeout=1)
+    reentered = False
+    try:
+        reentered = lock.acquire(timeout=1)
+    finally:
+        lock.release()
+        if reentered:
+            lock.release()
+    assert reentered
+
+
+def test_linking_and_finalization_are_locked(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Host-function linking and linker finalization occur under the lock, which is then released."""
+    trace, calls, lock = _trace_linking(wasm_home, monkeypatch)
+    assert {'define-func', 'close-linker'} <= set(calls)
+    assert trace.was_event_locked('define-func')
+    assert trace.was_event_locked('close-linker')
+    assert _lock_is_available(lock)
+
+
+def test_link_lock_is_released_when_linking_fails(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed link finalizes the linker under the lock and leaves it available."""
+    trace, calls, lock = _trace_linking(
+        wasm_home,
+        monkeypatch,
+        module='(module (import "env" "boom" (func)))',
+        error=ValueError,
+    )
+    assert 'close-linker' in calls
+    assert trace.was_event_locked('close-linker')
+    assert _lock_is_available(lock)
+
+
+def test_execution_and_preparation_are_not_locked(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preparation, WASI definition, instantiation and guest callbacks remain outside the lock."""
+    trace, calls, _ = _trace_linking(wasm_home, monkeypatch)
+    for identifier in ('prepare', 'define-wasi', 'instantiate', 'invoke'):
+        assert identifier in calls
+        assert trace.was_event_locked(identifier, raise_exception=False) is False
+
+
 def test_load_without_artifact_is_reported(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loader that completes without producing an artifact fails loudly instead of running a command."""
     runtime = WasmRuntime(wasm_home)
     monkeypatch.setattr(runtime, '_load', lambda: None)
     with pytest.raises(RuntimeError, match='was not prepared'):
@@ -208,6 +321,7 @@ def test_stop_running(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cancelling_one_command_does_not_cancel_concurrent_command(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling one spinning command leaves another concurrent command on the same runtime unaffected."""
     (wasm_home / 'python.wasm').write_text('''(module
       (import "wasi_snapshot_preview1" "args_sizes_get" (func $args (param i32 i32) (result i32)))
       (memory (export "memory") 1)
