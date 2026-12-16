@@ -44,7 +44,7 @@ def _is_requested_exception(exception: ExceptionPolicy, error: BaseException) ->
         return error is exception
     # A policy class is instantiated as-is, so only an exact type match proves
     # that this is the requested exception; broader matches are real failures.
-    return isinstance(exception, type) and type(error) is exception
+    return error.__class__ is exception
 
 
 def _skipped(command: str, exception: ExceptionPolicy) -> WasmResult:
