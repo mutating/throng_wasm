@@ -2,7 +2,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, RLock, Thread
-from typing import List, Optional, Tuple, Type
+from typing import Any, List, Optional, Tuple, Type
 
 import pytest
 import wasmtime
@@ -258,6 +258,32 @@ def test_load_without_artifact_is_reported(wasm_home: Path, monkeypatch: pytest.
     with pytest.raises(RuntimeError, match='was not prepared'):
         runtime.run([], MemoryPath(), SimpleToken(), Event())
     assert runtime._loading is None
+
+
+def test_module_deserialization_failure_closes_engine(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed module deserialization still closes its engine and leaves the runtime usable."""
+    (wasm_home / 'python.wasm').write_text('(module (func (export "_start")))')
+    runtime = WasmRuntime(wasm_home)
+    runtime._load()
+    closed = []
+    with monkeypatch.context() as patch:
+        engine: Any = wasmtime.Engine(wasmtime.Config())
+        close = engine.close
+
+        def record_close():
+            closed.append(True)
+            return close()
+
+        def broken(*_args: object, **_kwargs: object) -> None:
+            raise OSError('broken artifact')
+
+        engine.close = record_close
+        patch.setattr(runtime, '_new_engine', lambda: engine)
+        patch.setattr(wasmtime.Module, 'deserialize', broken)
+        with pytest.raises(OSError, match='broken artifact'):
+            runtime.run([], MemoryPath(), SimpleToken(), Event())
+    assert closed == [True]
+    assert runtime.run([], MemoryPath(), SimpleToken(), Event()).success
 
 
 def test_cancel_loop_and_reuse(wasm_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
