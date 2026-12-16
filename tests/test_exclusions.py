@@ -281,11 +281,11 @@ def test_negations_cannot_reinclude_symlinks(tmp_path: Path, patterns: List[str]
 
 
 def test_gitignore_is_not_loaded_implicitly(tmp_path: Path) -> None:
-    (tmp_path / '.gitignore').write_text('keep.py\n')
-    (tmp_path / 'keep.py').write_text('data')
+    (tmp_path / '.gitignore').write_bytes(b'keep.py\n')
+    (tmp_path / 'keep.py').write_bytes(b'data')
     saved = restore(WasmManager(tmp_path, exclude=['*.tmp']).read())
-    assert (saved / 'keep.py').read_text() == 'data'
-    assert (saved / '.gitignore').read_text() == 'keep.py\n'
+    assert (saved / 'keep.py').read_bytes() == b'data'
+    assert (saved / '.gitignore').read_bytes() == b'keep.py\n'
 
 
 @pytest.mark.parametrize('owner', ['manager', 'isolate'])

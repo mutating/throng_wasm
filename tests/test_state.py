@@ -48,7 +48,10 @@ def test_missing_source(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('name', ['/absolute', '../escape', 'a/../../escape', 'a\\escape', 'C:escape', '.', 'a/.. /escape', 'a./file', 'CON', 'com1.txt', 'COM¹', 'a/NUL'])
-def test_unsafe_paths_leave_destination_unchanged(name: str) -> None:
+def test_unsafe_paths_leave_destination_unchanged(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # zipfile normalizes member separators to host rules; keep hostile names verbatim.
+    monkeypatch.setattr(os, 'sep', '/')
+    monkeypatch.setattr(os, 'altsep', '/')
     target = MemoryPath()
     (target / 'existing').write_bytes(b'keep')
     before = snapshot(target)
@@ -56,6 +59,8 @@ def test_unsafe_paths_leave_destination_unchanged(name: str) -> None:
     with ZipFile(data, 'w') as archive:
         archive.writestr('valid', 'also must not be written')
         archive.writestr(name, 'bad')
+    with ZipFile(data) as archive:
+        assert archive.namelist() == ['valid', name]
     with pytest.raises(ValueError, match="snapshot"):
         restore(data.getvalue(), target)
     assert snapshot(target) == before
