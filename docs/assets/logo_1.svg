@@ -44,6 +44,55 @@
   </style>
   <defs
      id="defs2">
+    <mask
+       id="nodeHoles">
+      <rect
+         x="0"
+         y="0"
+         width="7800"
+         height="1200"
+         fill="#ffffff" />
+      <circle
+         cx="600"
+         cy="95"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="957.09003"
+         cy="242.91"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="1105"
+         cy="600"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="957.09003"
+         cy="957.09003"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="600"
+         cy="1105"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="242.91"
+         cy="957.09003"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="95"
+         cy="600"
+         r="18.4"
+         fill="#000000" />
+      <circle
+         cx="242.91"
+         cy="242.91"
+         r="18.4"
+         fill="#000000" />
+    </mask>
     <rect
        x="1299.5192"
        y="375"
@@ -101,13 +150,8 @@
      cy="95"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle3" />
-  <circle
-     cx="600"
-     cy="95"
-     r="18.4"
-     fill="none"
-     id="circle4" />
   <path
      d="M 858.09,341.91 928.1,271.9"
      stroke="#916f11"
@@ -119,13 +163,8 @@
      cy="242.91"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle5" />
-  <circle
-     cx="957.09003"
-     cy="242.91"
-     r="18.4"
-     fill="none"
-     id="circle6" />
   <path
      d="m 965,600 h 99"
      stroke="#916f11"
@@ -137,13 +176,8 @@
      cy="600"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle7" />
-  <circle
-     cx="1105"
-     cy="600"
-     r="18.4"
-     fill="none"
-     id="circle8" />
   <path
      d="M 858.09,858.09 928.1,928.1"
      stroke="#916f11"
@@ -155,13 +189,8 @@
      cy="957.09003"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle9" />
-  <circle
-     cx="957.09003"
-     cy="957.09003"
-     r="18.4"
-     fill="none"
-     id="circle10" />
   <path
      d="m 600,965 v 99"
      stroke="#916f11"
@@ -173,13 +202,8 @@
      cy="1105"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle11" />
-  <circle
-     cx="600"
-     cy="1105"
-     r="18.4"
-     fill="none"
-     id="circle12" />
   <path
      d="M 341.91,858.09 271.9,928.1"
      stroke="#916f11"
@@ -191,13 +215,8 @@
      cy="957.09003"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle13" />
-  <circle
-     cx="242.91"
-     cy="957.09003"
-     r="18.4"
-     fill="none"
-     id="circle14" />
   <path
      d="M 235,600 H 136"
      stroke="#916f11"
@@ -209,13 +228,8 @@
      cy="600"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle15" />
-  <circle
-     cx="95"
-     cy="600"
-     r="18.4"
-     fill="none"
-     id="circle16" />
   <path
      d="M 341.91,341.91 271.9,271.9"
      stroke="#916f11"
@@ -227,13 +241,8 @@
      cy="242.91"
      r="46"
      fill="#916f11"
+      mask="url(#nodeHoles)"
      id="circle17" />
-  <circle
-     cx="242.91"
-     cy="242.91"
-     r="18.4"
-     fill="none"
-     id="circle18" />
   <circle
      cx="600"
      cy="600"
