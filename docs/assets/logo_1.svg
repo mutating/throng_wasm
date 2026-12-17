@@ -38,6 +38,10 @@
      id="title">throng_local_wasm — radial WASM socket</title>
   <desc
      id="desc">Vector reconstruction of concept 2: a central WebAssembly module inside a purple medallion, surrounded by a segmented throng-style ring with eight radial nodes.</desc>
+  <style>
+     #use20 { color: #ffffff; }
+     @media (prefers-color-scheme: dark) { #use20 { color: #000000; } }
+  </style>
   <defs
      id="defs2">
     <rect
@@ -48,11 +52,18 @@
        id="rect20" />
     <symbol
        id="wasm"
-       viewBox="0 0 24 24">
+       viewBox="0 0 24 24"
+       overflow="visible">
       <path
-         d="m 14.745,0 c 0,0.042 0,0.085 0,0.129 0,1.52 -1.232,2.752 -2.752,2.752 -1.52,0 -2.752,-1.232 -2.752,-2.752 0,-0.045 0,-0.087 0,-0.129 H 0 V 24 H 24 V 0 Z m -3.291,21.431 -1.169,-5.783 h -0.02 L 9.001,21.431 H 7.39 L 5.566,12.934 h 1.59 l 1.088,5.783 h 0.02 l 1.311,-5.783 h 1.487 l 1.177,5.854 h 0.02 l 1.242,-5.854 h 1.561 l -2.027,8.497 z m 8.755,0 -0.542,-1.891 h -2.861 l -0.417,1.891 h -1.59 l 2.056,-8.497 h 2.509 l 2.5,8.497 z m -2.397,-6.403 -0.694,3.118 h 2.159 l -0.796,-3.118 z"
-         fill="currentColor"
+         d="m 14.745,0 c 0,0.042 0,0.085 0,0.129 0,1.52 -1.232,2.752 -2.752,2.752 -1.52,0 -2.752,-1.232 -2.752,-2.752 0,-0.045 0,-0.087 0,-0.129 H 0 V 24 H 24 V 0 Z"
+         fill="none"
+         stroke="currentColor"
+         stroke-width="1.1"
          id="path1" />
+      <path
+         d="m 11.454,21.431 -1.169,-5.783 h -0.02 L 9.001,21.431 H 7.39 L 5.566,12.934 h 1.59 l 1.088,5.783 h 0.02 l 1.311,-5.783 h 1.487 l 1.177,5.854 h 0.02 l 1.242,-5.854 h 1.561 l -2.027,8.497 z m 8.755,0 -0.542,-1.891 h -2.861 l -0.417,1.891 h -1.59 l 2.056,-8.497 h 2.509 l 2.5,8.497 z m -2.397,-6.403 -0.694,3.118 h 2.159 l -0.796,-3.118 z"
+         fill="currentColor"
+         id="path2" />
     </symbol>
     <symbol
        id="throngWord"
@@ -95,7 +106,7 @@
      cx="600"
      cy="95"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle4" />
   <path
      d="M 858.09,341.91 928.1,271.9"
@@ -113,7 +124,7 @@
      cx="957.09003"
      cy="242.91"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle6" />
   <path
      d="m 965,600 h 99"
@@ -131,7 +142,7 @@
      cx="1105"
      cy="600"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle8" />
   <path
      d="M 858.09,858.09 928.1,928.1"
@@ -149,7 +160,7 @@
      cx="957.09003"
      cy="957.09003"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle10" />
   <path
      d="m 600,965 v 99"
@@ -167,7 +178,7 @@
      cx="600"
      cy="1105"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle12" />
   <path
      d="M 341.91,858.09 271.9,928.1"
@@ -185,7 +196,7 @@
      cx="242.91"
      cy="957.09003"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle14" />
   <path
      d="M 235,600 H 136"
@@ -203,7 +214,7 @@
      cx="95"
      cy="600"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle16" />
   <path
      d="M 341.91,341.91 271.9,271.9"
@@ -221,7 +232,7 @@
      cx="242.91"
      cy="242.91"
      r="18.4"
-     fill="#ffffff"
+     fill="none"
      id="circle18" />
   <circle
      cx="600"
@@ -233,7 +244,7 @@
      cx="600"
      cy="600"
      r="282"
-     fill="#ffffff"
+     fill="none"
      id="circle20" />
   <use
      href="#wasm"
@@ -241,7 +252,7 @@
      y="430"
      width="340"
      height="340"
-     style="color:#654ff0;fill:#ffffff;fill-opacity:1"
+     style="fill:#ffffff;fill-opacity:1"
      id="use20" />
   <metadata
      id="metadata20">
