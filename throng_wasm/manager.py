@@ -289,3 +289,6 @@ class WasmManager(AbstractManager):
                 if _is_requested_exception(exception, error) or remaining_retries < 1:
                     raise
                 remaining_retries -= 1
+
+    def get_python(self) -> str:
+        return 'python'
