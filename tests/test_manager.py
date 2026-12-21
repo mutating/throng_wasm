@@ -270,6 +270,17 @@ def test_manager_snapshot_filters_are_recursive_and_configurable(tmp_path: Path,
     assert not (custom / 'private').exists()
 
 
+def test_get_python_returns_the_guest_command(tmp_path: Path) -> None:
+    manager = WasmManager(tmp_path, runtime=WasmRuntime())
+
+    assert manager.get_python() == 'python'
+    isolate = manager.get(manager.read())
+    try:
+        assert isolate.run(f'{manager.get_python()} --version').stdout == 'Python 3.13.11\n'
+    finally:
+        isolate.kill()
+
+
 def test_kill_signals_before_mutex_and_concurrent_cleanup_is_idempotent(tmp_path: Path, runtime: WasmRuntime) -> None:
     isolate = WasmManager(tmp_path, runtime=runtime).get(snapshot(tmp_path))
     (isolate.path / 'data').write_bytes(b'project')
